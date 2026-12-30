@@ -1,20 +1,70 @@
-from backend.audit import log_audit
-from fastapi import APIRouter
+import math
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from typing import Optional
 from sqlalchemy import text
-from backend.database import engine
-import secrets
-import jwt
-import os
-from datetime import datetime, timedelta, timezone
-from backend.security import get_current_user, get_current_admin
 from passlib.context import CryptContext
+
+from backend.audit import log_audit
+from backend.database import engine
+from backend.security import get_current_user, get_current_admin, create_access_token
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+MAX_FAILED_LOGIN_ATTEMPTS = 3
+LOCKOUT_DURATION_MINUTES = 3
+_DUMMY_PASSWORD_HASH = pwd_context.hash("resqmate-dummy-timing-guard")
+_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+
 router = APIRouter()
+
+
+def _utc_now_naive() -> datetime:
+    """Return current UTC time as naive datetime truncated to whole seconds for MySQL/SQLite consistency."""
+    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def _parse_utc_naive(value) -> Optional[datetime]:
+    """Normalize a DB datetime (datetime object on MySQL or ISO/space string on SQLite) to naive UTC."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    else:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _verify_bcrypt_password(plain_password: str, stored_hash: Optional[str]) -> bool:
+    """Verify password strictly against a bcrypt hash; never fall back to plaintext comparison."""
+    if not stored_hash or not isinstance(stored_hash, str):
+        return False
+    if not stored_hash.startswith(_BCRYPT_PREFIXES):
+        return False
+    try:
+        return bool(pwd_context.verify(plain_password, stored_hash))
+    except (ValueError, TypeError):
+        return False
+
+
+def _lockout_detail(error_message: str, locked_until: datetime, now: datetime) -> dict:
+    retry_after = max(1, int(math.ceil((locked_until - now).total_seconds())))
+    return {
+        "error": error_message,
+        "attempts_remaining": 0,
+        "locked_until": locked_until.isoformat(),
+        "retry_after_seconds": retry_after,
+    }
 
 
 # =========================
@@ -292,18 +342,12 @@ def create_user(data: CreateUserRequest, admin: dict = Depends(get_current_admin
 
 @router.post("/login")
 def login_user(data: LoginRequest):
-
-    print("===== LOGIN ATTEMPT =====")
-    print("Email:", data.email)
-
     if " " in data.email:
         raise HTTPException(
             status_code=400,
             detail={"error": "Email address must not contain spaces."}
         )
 
-    JWT_SECRET = os.getenv("JWT_SECRET", "supersecretkey")
-
     with engine.connect() as conn:
         result = conn.execute(
             text("""
@@ -321,83 +365,142 @@ def login_user(data: LoginRequest):
             {"email": data.email}
         ).fetchone()
 
-    print("User found:", result is not None)
-
-    if result:
-        print("User ID:", result.user_id)
-        print("Role:", result.role)
-        print("Stored Password Hash:", result.password)
-
     if not result:
+        # Constant-work dummy bcrypt verification reduces timing differences vs existing emails
+        _verify_bcrypt_password(data.password, _DUMMY_PASSWORD_HASH)
         raise HTTPException(
             status_code=401,
             detail={"error": "Invalid email or password"}
         )
-    JWT_SECRET = os.getenv("JWT_SECRET", "supersecretkey")
 
-    with engine.connect() as conn:
+    # Check active lockout before verifying password
+    now = _utc_now_naive()
+    locked_until_dt = _parse_utc_naive(result.locked_until)
+    if locked_until_dt and locked_until_dt > now:
+        raise HTTPException(
+            status_code=403,
+            detail=_lockout_detail(
+                "Account locked due to too many failed attempts.",
+                locked_until_dt,
+                now,
+            ),
+        )
 
-        result = conn.execute(
-            text("""
-                SELECT
-                    user_id,
-                    CONCAT_WS(' ', first_name, last_name) AS full_name,
-                    email,
-                    password,
-                    role,
-                    failed_login_attempts,
-                    locked_until
-                FROM users
-                WHERE email = :email
-            """),
-            {"email": data.email}
-        ).fetchone()
-
-    if not result:
-        raise HTTPException(status_code=401, detail={"error": "Invalid email or password"})
-
-    # Check for lockout
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    if result.locked_until and result.locked_until > now:
-        raise HTTPException(status_code=403, detail={"error": "Account locked due to too many failed attempts.", "attempts_remaining": 0, "locked_until": result.locked_until.isoformat()})
-
-    try:
-        is_valid = pwd_context.verify(data.password, result.password)
-    except Exception:
-        is_valid = (result.password == data.password)
+    is_valid = _verify_bcrypt_password(data.password, result.password)
 
     if not is_valid:
-        failed_attempts = (result.failed_login_attempts or 0) + 1
         with engine.begin() as conn:
-            if failed_attempts >= 3:
-                lockout_time = now + timedelta(minutes=3)
-                conn.execute(
-                    text("UPDATE users SET failed_login_attempts = :attempts, locked_until = :lock_time WHERE user_id = :uid"),
-                    {"attempts": failed_attempts, "lock_time": lockout_time, "uid": result.user_id}
-                )
-                raise HTTPException(status_code=403, detail={"error": "Too many failed attempts. Account locked for 3 minutes.", "attempts_remaining": 0, "locked_until": lockout_time.isoformat()})
-            else:
-                conn.execute(
-                    text("UPDATE users SET failed_login_attempts = :attempts WHERE user_id = :uid"),
-                    {"attempts": failed_attempts, "uid": result.user_id}
-                )
-        attempts_remaining = 3 - failed_attempts
-        raise HTTPException(status_code=401, detail={"error": "Invalid email or password", "attempts_remaining": attempts_remaining})
+            now = _utc_now_naive()
+            lockout_time = now + timedelta(minutes=LOCKOUT_DURATION_MINUTES)
 
-    # Generate JWT session token
-    exp_time = now + timedelta(hours=24)
-    payload = {
-        "sub": str(result.user_id),
-        "role": result.role,
-        "exp": exp_time
-    }
-    session_token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
-    
-    with engine.begin() as conn:
-        conn.execute(
-            text("UPDATE users SET session_token = :token, failed_login_attempts = 0, locked_until = NULL WHERE user_id = :uid"),
-            {"token": session_token, "uid": result.user_id}
+            # Serialize concurrent lockout updates on row-locking databases (e.g. MySQL InnoDB)
+            if conn.dialect.name != "sqlite":
+                conn.execute(
+                    text("SELECT user_id FROM users WHERE user_id = :uid FOR UPDATE"),
+                    {"uid": result.user_id},
+                ).fetchone()
+
+            # 1. Atomically reset counter if a previous lockout has expired
+            conn.execute(
+                text("""
+                    UPDATE users
+                    SET failed_login_attempts = 0, locked_until = NULL
+                    WHERE user_id = :uid
+                      AND locked_until IS NOT NULL
+                      AND locked_until <= :now
+                """),
+                {"uid": result.user_id, "now": now},
+            )
+
+            # 2. Atomically increment failed attempts only while account is not actively locked
+            conn.execute(
+                text("""
+                    UPDATE users
+                    SET failed_login_attempts = COALESCE(failed_login_attempts, 0) + 1
+                    WHERE user_id = :uid
+                      AND (locked_until IS NULL OR locked_until <= :now)
+                """),
+                {"uid": result.user_id, "now": now},
+            )
+
+            # 3. Atomically set lockout timestamp once threshold is reached
+            conn.execute(
+                text("""
+                    UPDATE users
+                    SET locked_until = :lock_time
+                    WHERE user_id = :uid
+                      AND failed_login_attempts >= :max_attempts
+                      AND (locked_until IS NULL OR locked_until <= :now)
+                """),
+                {
+                    "uid": result.user_id,
+                    "lock_time": lockout_time,
+                    "max_attempts": MAX_FAILED_LOGIN_ATTEMPTS,
+                    "now": now,
+                },
+            )
+
+            state = conn.execute(
+                text("SELECT failed_login_attempts, locked_until FROM users WHERE user_id = :uid"),
+                {"uid": result.user_id},
+            ).fetchone()
+
+        updated_locked_until = _parse_utc_naive(state.locked_until) if state else None
+        updated_attempts = (state.failed_login_attempts or 0) if state else MAX_FAILED_LOGIN_ATTEMPTS
+
+        if updated_locked_until and updated_locked_until > now:
+            raise HTTPException(
+                status_code=403,
+                detail=_lockout_detail(
+                    "Too many failed attempts. Account locked for 3 minutes.",
+                    updated_locked_until,
+                    now,
+                ),
+            )
+
+        attempts_remaining = max(0, MAX_FAILED_LOGIN_ATTEMPTS - updated_attempts)
+        raise HTTPException(
+            status_code=401,
+            detail={"error": "Invalid email or password", "attempts_remaining": attempts_remaining},
         )
+
+    # Generate JWT session token via centralized security module
+    session_token = create_access_token(user_id=result.user_id, role=result.role)
+
+    with engine.begin() as conn:
+        now = _utc_now_naive()
+        if conn.dialect.name != "sqlite":
+            conn.execute(
+                text("SELECT user_id FROM users WHERE user_id = :uid FOR UPDATE"),
+                {"uid": result.user_id},
+            ).fetchone()
+
+        update_res = conn.execute(
+            text("""
+                UPDATE users
+                SET session_token = :token, failed_login_attempts = 0, locked_until = NULL
+                WHERE user_id = :uid
+                  AND (locked_until IS NULL OR locked_until <= :now)
+            """),
+            {"token": session_token, "uid": result.user_id, "now": now},
+        )
+
+        if update_res.rowcount == 0:
+            lock_row = conn.execute(
+                text("SELECT locked_until FROM users WHERE user_id = :uid"),
+                {"uid": result.user_id},
+            ).fetchone()
+            active_lock = _parse_utc_naive(lock_row.locked_until) if lock_row else None
+            if active_lock and active_lock > now:
+                raise HTTPException(
+                    status_code=403,
+                    detail=_lockout_detail(
+                        "Account locked due to too many failed attempts.",
+                        active_lock,
+                        now,
+                    ),
+                )
+            raise HTTPException(status_code=401, detail={"error": "Invalid email or password"})
 
     return {
         "message":  "Login successful",

@@ -109,15 +109,23 @@ loginForm.addEventListener("submit", async (e) => {
             let errorMsg = "Invalid username or password";
             if (data.detail) {
                 if (data.detail.error) {
-                    if (data.detail.locked_until) {
-                        let lu = data.detail.locked_until;
-                        if (!lu.endsWith("Z")) lu += "Z";
-                        const lockedUntilDate = new Date(lu);
-                        const remaining_seconds = (lockedUntilDate.getTime() - Date.now()) / 1000;
-                        const expirationTime = Date.now() + (remaining_seconds * 1000);
-                        localStorage.setItem("lockoutExpiration", expirationTime);
-                        window.checkLockoutState();
-                        return;
+                    if (data.detail.locked_until || data.detail.retry_after_seconds) {
+                        let expirationTime = null;
+                        if (typeof data.detail.retry_after_seconds === "number" && data.detail.retry_after_seconds > 0) {
+                            expirationTime = Date.now() + (data.detail.retry_after_seconds * 1000);
+                        } else if (data.detail.locked_until) {
+                            let lu = String(data.detail.locked_until).trim();
+                            if (!/[Zz]$|[+-]\d{2}:?\d{2}$/.test(lu)) lu += "Z";
+                            const lockedUntilDate = new Date(lu);
+                            if (!Number.isNaN(lockedUntilDate.getTime())) {
+                                expirationTime = lockedUntilDate.getTime();
+                            }
+                        }
+                        if (expirationTime && expirationTime > Date.now()) {
+                            localStorage.setItem("lockoutExpiration", String(expirationTime));
+                            window.checkLockoutState();
+                            return;
+                        }
                     }
                     errorMsg = data.detail.error;
                     if (data.detail.attempts_remaining !== undefined) {
@@ -149,14 +157,7 @@ loginForm.addEventListener("submit", async (e) => {
             "user",
             JSON.stringify(data)
         );
-        console.log("TOKEN FROM API:", data.token);
-
         localStorage.setItem("token", data.token);
-
-        console.log(
-            "TOKEN AFTER SAVE:",
-            localStorage.getItem("token")
-        );
 
         alert("Login Successful");
 

@@ -1,8 +1,10 @@
 import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.database import Base, engine
+from backend.security import validate_jwt_config
 
 # Import Models
 from backend.models.user import User
@@ -31,10 +33,18 @@ from backend.routes import delivery_documentations
 # Create Tables
 Base.metadata.create_all(bind=engine)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    validate_jwt_config()
+    yield
+
+
 # FastAPI App
 app = FastAPI(
     title="ResQMate API",
-    version="1.0"
+    version="1.0",
+    lifespan=lifespan,
 )
 
 ALLOWED_ORIGINS = [

@@ -34,16 +34,24 @@ function initializeModals() {
     const closeLogin = document.querySelector(".close-btn");
     const closeRegister = document.querySelector(".close-register");
 
+    let syncLoginModalLockout = null;
+
     // Open Login
     loginBtn.addEventListener("click", () => {
 
         loginModal.classList.add("show");
-        if (typeof window.checkLockoutState === "function") window.checkLockoutState();
 
         const loginError =
             document.getElementById("loginError");
 
-        loginError.classList.remove("show");
+        if (loginError) {
+            loginError.classList.remove("show");
+            loginError.textContent = "";
+        }
+
+        if (typeof syncLoginModalLockout === "function") {
+            syncLoginModalLockout();
+        }
     });
 
     if (requestBtn) {
@@ -51,13 +59,17 @@ function initializeModals() {
         requestBtn.addEventListener("click", () => {
 
             loginModal.classList.add("show");
-        if (typeof window.checkLockoutState === "function") window.checkLockoutState();
 
             const loginError =
                 document.getElementById("loginError");
 
             if (loginError) {
                 loginError.classList.remove("show");
+                loginError.textContent = "";
+            }
+
+            if (typeof syncLoginModalLockout === "function") {
+                syncLoginModalLockout();
             }
 
         });
@@ -171,7 +183,14 @@ function initializeModals() {
                 registerModal.classList.remove("show");
                 resetRegisterModal();
                 loginModal.classList.add("show");
-        if (typeof window.checkLockoutState === "function") window.checkLockoutState();
+                const loginError = document.getElementById("loginError");
+                if (loginError) {
+                    loginError.classList.remove("show");
+                    loginError.textContent = "";
+                }
+                if (typeof syncLoginModalLockout === "function") {
+                    syncLoginModalLockout();
+                }
             }
         );
     }
@@ -559,7 +578,14 @@ function initializeModals() {
 
                     registerModal.classList.remove("show");
                     loginModal.classList.add("show");
-        if (typeof window.checkLockoutState === "function") window.checkLockoutState();
+                    const loginError = document.getElementById("loginError");
+                    if (loginError) {
+                        loginError.classList.remove("show");
+                        loginError.textContent = "";
+                    }
+                    if (typeof syncLoginModalLockout === "function") {
+                        syncLoginModalLockout();
+                    }
 
                     alert(
                         "Registration Successful! Please login."
@@ -618,8 +644,182 @@ function initializeModals() {
     if (loginForm) {
         const loginBtn = document.getElementById("loginBtn");
         const loginInputs = loginForm.querySelectorAll("input");
+        const loginEmailInput = document.getElementById("email");
+        const LOCKOUT_STORAGE_KEY = "resqmate_login_lockouts";
+
+        function normalizeLockoutEmail(email) {
+            return String(email || "").trim().toLowerCase();
+        }
+
+        function readStoredLockouts() {
+            try {
+                const raw = localStorage.getItem(LOCKOUT_STORAGE_KEY);
+                if (!raw) return {};
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== "object") return {};
+                const now = Date.now();
+                const active = {};
+                let pruned = false;
+                Object.keys(parsed).forEach(key => {
+                    const exp = Number(parsed[key]);
+                    if (Number.isFinite(exp) && exp > now) {
+                        active[key] = exp;
+                    } else {
+                        pruned = true;
+                    }
+                });
+                if (pruned) {
+                    writeStoredLockouts(active);
+                }
+                return active;
+            } catch (_) {
+                return {};
+            }
+        }
+
+        function writeStoredLockouts(map) {
+            try {
+                if (!map || Object.keys(map).length === 0) {
+                    localStorage.removeItem(LOCKOUT_STORAGE_KEY);
+                } else {
+                    localStorage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify(map));
+                }
+            } catch (_) {
+                // Ignore storage quota / privacy mode errors; backend remains authoritative
+            }
+        }
+
+        function getLockoutExpiryForEmail(email) {
+            const key = normalizeLockoutEmail(email);
+            if (!key) return null;
+            const lockouts = readStoredLockouts();
+            const exp = lockouts[key];
+            if (Number.isFinite(exp) && exp > Date.now()) {
+                return exp;
+            }
+            return null;
+        }
+
+        function setLockoutForEmail(email, expiresAtMs) {
+            const key = normalizeLockoutEmail(email);
+            if (!key || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return;
+            const lockouts = readStoredLockouts();
+            lockouts[key] = expiresAtMs;
+            writeStoredLockouts(lockouts);
+        }
+
+        function clearLockoutForEmail(email) {
+            const key = normalizeLockoutEmail(email);
+            if (!key) return;
+            const lockouts = readStoredLockouts();
+            if (Object.prototype.hasOwnProperty.call(lockouts, key)) {
+                delete lockouts[key];
+                writeStoredLockouts(lockouts);
+            }
+        }
+
+        function parseLockoutExpiryMs(detail) {
+            if (!detail || typeof detail !== "object") return null;
+            if (typeof detail.retry_after_seconds === "number" && detail.retry_after_seconds > 0) {
+                return Date.now() + Math.ceil(detail.retry_after_seconds * 1000);
+            }
+            if (detail.locked_until) {
+                let lu = String(detail.locked_until).trim();
+                if (!/[Zz]$|[+-]\d{2}:?\d{2}$/.test(lu)) {
+                    lu += "Z";
+                }
+                const parsed = new Date(lu);
+                if (!Number.isNaN(parsed.getTime())) {
+                    return parsed.getTime();
+                }
+            }
+            return null;
+        }
+
+        function stopLockoutTimer(clearErrorBanner = false) {
+            if (window.lockoutInterval) {
+                clearInterval(window.lockoutInterval);
+                window.lockoutInterval = null;
+            }
+            window.isLockedOut = false;
+            window.lockedOutEmail = null;
+            if (clearErrorBanner) {
+                const loginError = document.getElementById("loginError");
+                if (loginError) {
+                    loginError.classList.remove("show");
+                    loginError.textContent = "";
+                }
+            }
+        }
+
+        function startLockoutCountdown(email, expiresAtMs) {
+            const key = normalizeLockoutEmail(email);
+            const loginError = document.getElementById("loginError");
+            if (!key || !expiresAtMs || expiresAtMs <= Date.now()) {
+                clearLockoutForEmail(key);
+                stopLockoutTimer(false);
+                validateLoginForm();
+                return;
+            }
+
+            if (window.lockoutInterval) {
+                clearInterval(window.lockoutInterval);
+                window.lockoutInterval = null;
+            }
+
+            window.isLockedOut = true;
+            window.lockedOutEmail = key;
+
+            const updateTimer = () => {
+                const activeEmailKey = normalizeLockoutEmail(loginEmailInput ? loginEmailInput.value : "");
+                if (activeEmailKey && activeEmailKey !== key) {
+                    stopLockoutTimer(true);
+                    validateLoginForm();
+                    return;
+                }
+
+                const seconds = Math.ceil((expiresAtMs - Date.now()) / 1000);
+                const btn = document.getElementById("loginBtn");
+                if (seconds > 0) {
+                    if (loginError) {
+                        loginError.textContent = `Account locked. Try again in ${seconds} seconds.`;
+                        loginError.classList.add("show");
+                    }
+                    if (btn) btn.disabled = true;
+                } else {
+                    clearLockoutForEmail(key);
+                    stopLockoutTimer(false);
+                    if (loginError) {
+                        loginError.textContent = "Lockout ended. You may try again.";
+                        loginError.classList.add("show");
+                    }
+                    validateLoginForm();
+                }
+            };
+
+            updateTimer();
+            if (window.isLockedOut) {
+                window.lockoutInterval = setInterval(updateTimer, 1000);
+            }
+        }
+
+        function syncLockoutForCurrentEmail() {
+            const currentEmail = loginEmailInput ? loginEmailInput.value : "";
+            const key = normalizeLockoutEmail(currentEmail);
+            const expiresAtMs = getLockoutExpiryForEmail(key);
+            if (expiresAtMs) {
+                startLockoutCountdown(key, expiresAtMs);
+            } else if (window.isLockedOut) {
+                stopLockoutTimer(true);
+            }
+        }
 
         function validateLoginForm() {
+            const currentEmail = loginEmailInput ? loginEmailInput.value : "";
+            if (getLockoutExpiryForEmail(currentEmail)) {
+                loginBtn.disabled = true;
+                return;
+            }
             if (loginForm.checkValidity()) {
                 loginBtn.disabled = false;
             } else {
@@ -666,19 +866,36 @@ function initializeModals() {
             }
         }
 
+        syncLoginModalLockout = () => {
+            syncLockoutForCurrentEmail();
+            validateLoginForm();
+        };
+
+        // Prune expired lockouts on load and restore countdown if an email is already populated
+        readStoredLockouts();
+        syncLoginModalLockout();
+
         loginInputs.forEach(input => {
             input.addEventListener("blur", () => {
                 validateSingleLoginInput(input);
+                if (input === loginEmailInput) {
+                    syncLockoutForCurrentEmail();
+                }
+                validateLoginForm();
             });
             input.addEventListener("input", () => {
                 if (input.classList.contains("input-error")) {
                     validateSingleLoginInput(input);
+                }
+                if (input === loginEmailInput) {
+                    syncLockoutForCurrentEmail();
                 }
                 validateLoginForm();
             });
         });
 
         loginForm.addEventListener("reset", () => {
+            stopLockoutTimer(true);
             loginInputs.forEach(input => {
                 input.classList.remove("input-error");
                 let parentToAppendTo = input;
@@ -690,7 +907,10 @@ function initializeModals() {
                     errorEl.style.display = "none";
                 }
             });
-            setTimeout(validateLoginForm, 0);
+            setTimeout(() => {
+                syncLockoutForCurrentEmail();
+                validateLoginForm();
+            }, 0);
         });
 
         loginForm.addEventListener(
@@ -702,20 +922,25 @@ function initializeModals() {
                 const loginError =
                     document.getElementById("loginError");
 
+                const email =
+                    document.getElementById("email").value;
+
+                const existingExpiry = getLockoutExpiryForEmail(email);
+                if (existingExpiry) {
+                    startLockoutCountdown(email, existingExpiry);
+                    return;
+                }
+
                 if (!loginForm.checkValidity()) {
                     loginError.textContent = "Please provide a valid email and password (min 8 characters).";
                     loginError.classList.add("show");
                     return;
                 }
 
-                const email =
-                    document.getElementById("email").value;
-
                 const password =
                     document.getElementById("password").value;
 
                 const loginBtn = document.getElementById("loginBtn");
-                const originalText = loginBtn.textContent;
                 loginBtn.disabled = true;
                 loginBtn.textContent = "Logging in...";
 
@@ -742,7 +967,7 @@ function initializeModals() {
                         document.getElementById("loginError");
 
                     if (!response.ok) {
-                        if (window.lockoutInterval) clearInterval(window.lockoutInterval);
+                        stopLockoutTimer(false);
                         let errorMsg = "Invalid Credentials";
                         if (data && data.detail) {
                             if (typeof data.detail === 'string') {
@@ -750,27 +975,14 @@ function initializeModals() {
                             } else if (data.detail.error) {
                                 if (data.detail.attempts_remaining !== undefined && data.detail.attempts_remaining > 0) {
                                     errorMsg = `Invalid credentials. You have ${data.detail.attempts_remaining} attempts remaining before temporary lockout.`;
-                                } else if (data.detail.locked_until) {
-                                    const lockedUntil = new Date(data.detail.locked_until + "Z");
-                                    const updateTimer = () => {
-                                        const seconds = Math.ceil((lockedUntil - new Date()) / 1000);
-                                        if (seconds > 0) {
-                                            loginError.textContent = `Account locked. Try again in ${seconds} seconds.`;
-                                            const btn = document.getElementById("loginBtn");
-                                            if (btn) btn.disabled = true;
-                                        } else {
-                                            loginError.textContent = "Lockout ended. You may try again.";
-                                            const btn = document.getElementById("loginBtn");
-                                            if (btn) btn.disabled = false;
-                                            clearInterval(window.lockoutInterval);
-                                            window.isLockedOut = false;
-                                        }
-                                    };
-                                    window.isLockedOut = true;
-                                    updateTimer();
-                                    window.lockoutInterval = setInterval(updateTimer, 1000);
-                                    loginError.classList.add("show");
-                                    return;
+                                } else if (data.detail.locked_until || data.detail.retry_after_seconds) {
+                                    const expiresAtMs = parseLockoutExpiryMs(data.detail);
+                                    if (expiresAtMs && expiresAtMs > Date.now()) {
+                                        setLockoutForEmail(email, expiresAtMs);
+                                        startLockoutCountdown(email, expiresAtMs);
+                                        return;
+                                    }
+                                    errorMsg = data.detail.error;
                                 } else {
                                     errorMsg = data.detail.error;
                                 }
@@ -782,7 +994,8 @@ function initializeModals() {
                         return;
                     }
 
-                    loginError.classList.remove("show");
+                    clearLockoutForEmail(email);
+                    stopLockoutTimer(true);
 
                     localStorage.setItem(
                         "user",
@@ -793,8 +1006,6 @@ function initializeModals() {
                         "token",
                         data.token
                     );
-
-                    console.log("TOKEN:", data.token);
 
                     if (data.role === "admin") {
 
@@ -828,9 +1039,7 @@ function initializeModals() {
                     const loginBtn = document.getElementById("loginBtn");
                     if (loginBtn) {
                         loginBtn.textContent = "Login";
-                        if (!window.isLockedOut) {
-                            loginBtn.disabled = false;
-                        }
+                        validateLoginForm();
                     }
                 }
 

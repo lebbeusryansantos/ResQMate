@@ -19,11 +19,22 @@
 
 ## ⚙️ Environment Variables
 
-To run this project locally or deploy it to a cloud provider, you must configure the following environment variables in a `.env` file at the root of the backend directory:
+To run this project locally or deploy it to a cloud provider, you must configure the following required environment variables in a `.env` file (or in your hosting provider's environment settings):
 
 ```env
 DATABASE_URL=mysql+pymysql://<username>:<password>@<host>:<port>/<database_name>
+JWT_SECRET=<your-randomly-generated-secret-at-least-32-bytes>
 ```
+
+* **`DATABASE_URL`**: Database connection string (MySQL in production, or SQLite for isolated local development).
+* **`JWT_SECRET`** *(required)*: Cryptographic signing key for HS256 JWT authentication. Must be at least **32 bytes** of high-entropy random secret material; the backend will refuse to start if `JWT_SECRET` is missing, blank, weak, or shorter than 32 bytes.
+
+Generate a secure random `JWT_SECRET` locally with Python:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
 
 ## 🛠️ Local Setup & Installation
 
@@ -68,6 +79,6 @@ Open `frontend/customer/login.html` using Live Server or your preferred local de
 
 ## 🛡️ Security Notes
 
-This system includes a strict 3-attempt lockout mechanism. If a user inputs incorrect credentials three consecutive times, the account is locked at the database level for a cooling-off period.
+This system includes a strict 3-attempt lockout mechanism. If a user inputs incorrect credentials three consecutive times, the account is locked at the database level for a 3-minute cooling-off period.
 
-Administrators can manually bypass this by clearing the `locked_until` timestamp in the `users` table.
+Administrators can manually reset an active lockout by clearing **both** lockout columns in the `users` table (`locked_until = NULL` and `failed_login_attempts = 0`). Clearing only `locked_until` leaves `failed_login_attempts` at the threshold, which would re-lock the account immediately on the next incorrect password attempt.

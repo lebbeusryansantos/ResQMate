@@ -101,8 +101,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     try {
         user = JSON.parse(storedUser);
-        console.log("USER:", user);
-        console.log("TOKEN:", user.token);
     } catch (error) {
         alert("Invalid user information. Please log in again.");
         return;

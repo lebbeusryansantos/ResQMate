@@ -153,54 +153,91 @@ function renderTableDOM(resources) {
                 ? "resource-depleted"
                 : "";
 
-        resourceTableBody.innerHTML += `
-            <tr class="${rowClass}" data-id="${resource.resource_id}">
-                <td><strong>#${resource.resource_id}</strong></td>
-                <td>${resource.resource_name}</td>
-                <td>${resource.category || "Other"}</td>
-                <td>${maxStock} ${resource.unit || ""}</td>
-                <td>${qty} ${resource.unit || ""}</td>
-                <td>${resource.location || "—"}</td>
-                <td><span class="rq-badge ${badge}">${statusTxt}</span></td>
-                <td>
-                    <button class="action-btn edit-btn"
-                        onclick="editResource(
-                            ${resource.resource_id},
-                            '${(resource.resource_name || "").replace(/'/g, "\\'")}',
-                            '${resource.category || "Other"}',
-                            ${qty},
-                            ${resource.max_stock || 100},
-                            '${resource.unit || "units"}',
-                            '${(resource.location || "").replace(/'/g, "\\'")}'
-                        )">
-                        <i class="fa-solid fa-pen"></i>
-                    </button>
+        const tr = document.createElement("tr");
+        if (rowClass) tr.className = rowClass;
+        tr.dataset.id = String(resource.resource_id);
 
-                    <button class="action-btn delete-btn"
-                        onclick="deleteResource(${resource.resource_id})">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
+        const tdId = document.createElement("td");
+        const strongId = document.createElement("strong");
+        strongId.textContent = `#${resource.resource_id}`;
+        tdId.appendChild(strongId);
 
-                    ${isDepleted
-                ? `
-                                <button
-                                    class="action-btn disabled-btn"
-                                    disabled
-                                    title="Resource is depleted">
-                                    <i class="fa-solid fa-truck"></i>
-                                </button>
-                            `
-                : `
-                                <button
-                                    class="action-btn distribute-btn"
-                                    onclick="openDistributeModal(${resource.resource_id})">
-                                    <i class="fa-solid fa-truck"></i>
-                                </button>
-                            `
-            }
-                </td>
-            </tr>
-        `;
+        const tdName = document.createElement("td");
+        tdName.textContent = resource.resource_name || "—";
+
+        const tdCategory = document.createElement("td");
+        tdCategory.textContent = resource.category || "Other";
+
+        const tdCol4 = document.createElement("td");
+        tdCol4.textContent = `${maxStock} ${resource.unit || ""}`.trim();
+
+        const tdCol5 = document.createElement("td");
+        tdCol5.textContent = `${qty} ${resource.unit || ""}`.trim();
+
+        const tdLocation = document.createElement("td");
+        tdLocation.textContent = resource.location || "—";
+
+        const tdStatus = document.createElement("td");
+        const statusSpan = document.createElement("span");
+        statusSpan.className = `rq-badge ${badge}`;
+        statusSpan.textContent = statusTxt;
+        tdStatus.appendChild(statusSpan);
+
+        const tdActions = document.createElement("td");
+
+        const editBtn = document.createElement("button");
+        editBtn.className = "action-btn edit-btn";
+        const penIcon = document.createElement("i");
+        penIcon.className = "fa-solid fa-pen";
+        editBtn.appendChild(penIcon);
+        editBtn.addEventListener("click", () => {
+            editResource(
+                resource.resource_id,
+                resource.resource_name || "",
+                resource.category || "Other",
+                qty,
+                resource.max_stock || 100,
+                resource.unit || "units",
+                resource.location || ""
+            );
+        });
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.className = "action-btn delete-btn";
+        const trashIcon = document.createElement("i");
+        trashIcon.className = "fa-solid fa-trash";
+        deleteBtn.appendChild(trashIcon);
+        deleteBtn.addEventListener("click", () => deleteResource(resource.resource_id));
+
+        const truckBtn = document.createElement("button");
+        const truckIcon = document.createElement("i");
+        truckIcon.className = "fa-solid fa-truck";
+        truckBtn.appendChild(truckIcon);
+        if (isDepleted) {
+            truckBtn.className = "action-btn disabled-btn";
+            truckBtn.disabled = true;
+            truckBtn.title = "Resource is depleted";
+        } else {
+            truckBtn.className = "action-btn distribute-btn";
+            truckBtn.addEventListener("click", () => openDistributeModal(resource.resource_id));
+        }
+
+        tdActions.appendChild(editBtn);
+        tdActions.appendChild(document.createTextNode(" "));
+        tdActions.appendChild(deleteBtn);
+        tdActions.appendChild(document.createTextNode(" "));
+        tdActions.appendChild(truckBtn);
+
+        tr.appendChild(tdId);
+        tr.appendChild(tdName);
+        tr.appendChild(tdCategory);
+        tr.appendChild(tdCol4);
+        tr.appendChild(tdCol5);
+        tr.appendChild(tdLocation);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdActions);
+
+        resourceTableBody.appendChild(tr);
     });
 }
 

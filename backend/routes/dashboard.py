@@ -7,7 +7,7 @@ router = APIRouter()
 
 
 @router.get("/")
-def dashboard_stats():
+def dashboard_stats(admin: dict = Depends(get_current_admin)):
 
     with engine.connect() as conn:
 

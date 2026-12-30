@@ -12,7 +12,7 @@ router = APIRouter()
 @router.get("/")
 def get_distributions(user: dict = Depends(require_role(["admin", "staff"]))):
 
-    query = text("""
+    base_select = """
         SELECT
             d.distribution_id,
             d.request_id,
@@ -34,13 +34,18 @@ def get_distributions(user: dict = Depends(require_role(["admin", "staff"]))):
 
         LEFT JOIN assistance_requests ar
             ON d.request_id = ar.request_id
+    """
 
-        ORDER BY d.distribution_id DESC
-    """)
+    params = {}
+    if user["role"] == "staff":
+        query = text(base_select + " WHERE d.staff_id = :staff_id ORDER BY d.distribution_id DESC")
+        params["staff_id"] = user["user_id"]
+    else:
+        query = text(base_select + " ORDER BY d.distribution_id DESC")
 
     with engine.connect() as conn:
 
-        result = conn.execute(query)
+        result = conn.execute(query, params)
 
         distributions = []
         for row in result:

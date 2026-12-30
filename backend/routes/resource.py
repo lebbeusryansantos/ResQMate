@@ -10,7 +10,7 @@ router = APIRouter()
 
 # GET ALL RESOURCES
 @router.get("/")
-def get_resources(user: dict = Depends(get_current_user)):
+def get_resources(user: dict = Depends(require_role(["admin", "staff"]))):
 
     with engine.connect() as conn:
 

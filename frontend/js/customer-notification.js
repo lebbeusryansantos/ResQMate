@@ -170,7 +170,7 @@ function displayNotifications(
                 notificationId
             );
 
-        const notification =
+        const notificationEl =
             createNotification(
                 type,
                 requestId,
@@ -181,8 +181,7 @@ function displayNotifications(
                 request.rejection_reason
             );
 
-        notificationList.innerHTML +=
-            notification;
+        notificationList.appendChild(notificationEl);
     });
 
     setupReadNotifications(userId);
@@ -240,10 +239,6 @@ function createNotification(
 
             message =
                 `Your assistance request number ${requestId} has been cancelled.`;
-            
-            if (reason) {
-                message += `<br><span style="color: #ef4444; font-size: 0.9em; margin-top: 4px; display: inline-block;">Reason: ${reason}</span>`;
-            }
 
             icon =
                 "fa-circle-xmark";
@@ -257,10 +252,6 @@ function createNotification(
 
             message =
                 `Your assistance request number ${requestId} was rejected.`;
-
-            if (reason) {
-                message += `<br><span style="color: #ef4444; font-size: 0.9em; margin-top: 4px; display: inline-block;">Reason: ${reason}</span>`;
-            }
 
             icon =
                 "fa-circle-xmark";
@@ -284,44 +275,58 @@ function createNotification(
             break;
     }
 
-    const unreadClass =
-        isRead ? "" : "unread";
+    const safeStatusClass = String(status || "pending").replace(/[^a-z0-9_-]/gi, "");
 
-    const unreadDot =
-        isRead
-            ? ""
-            : `<div class="unread-dot"></div>`;
+    const item = document.createElement("div");
+    item.className = isRead ? "notification-item" : "notification-item unread";
+    item.dataset.notificationId = String(notificationId);
 
-    return `
-        <div
-            class="notification-item ${unreadClass}"
-            data-notification-id="${notificationId}"
-        >
+    const iconWrapper = document.createElement("div");
+    iconWrapper.className = `notification-icon ${safeStatusClass}`;
+    const iconEl = document.createElement("i");
+    iconEl.className = `fa-solid ${icon}`;
+    iconWrapper.appendChild(iconEl);
 
-            <div class="notification-icon ${status}">
-                <i class="fa-solid ${icon}"></i>
-            </div>
+    const content = document.createElement("div");
+    content.className = "notification-content";
 
-            <div class="notification-content">
+    const titleEl = document.createElement("div");
+    titleEl.className = "notification-title";
+    titleEl.textContent = title;
 
-                <div class="notification-title">
-                    ${title}
-                </div>
+    const messageEl = document.createElement("div");
+    messageEl.className = "notification-message";
+    messageEl.textContent = message;
 
-                <div class="notification-message">
-                    ${message}
-                </div>
+    if ((status === "cancelled" || status === "rejected") && reason) {
+        messageEl.appendChild(document.createElement("br"));
+        const reasonSpan = document.createElement("span");
+        reasonSpan.style.color = "#ef4444";
+        reasonSpan.style.fontSize = "0.9em";
+        reasonSpan.style.marginTop = "4px";
+        reasonSpan.style.display = "inline-block";
+        reasonSpan.textContent = `Reason: ${reason}`;
+        messageEl.appendChild(reasonSpan);
+    }
 
-                <div class="notification-date">
-                    ${date}
-                </div>
+    const dateEl = document.createElement("div");
+    dateEl.className = "notification-date";
+    dateEl.textContent = date;
 
-            </div>
+    content.appendChild(titleEl);
+    content.appendChild(messageEl);
+    content.appendChild(dateEl);
 
-            ${unreadDot}
+    item.appendChild(iconWrapper);
+    item.appendChild(content);
 
-        </div>
-    `;
+    if (!isRead) {
+        const dot = document.createElement("div");
+        dot.className = "unread-dot";
+        item.appendChild(dot);
+    }
+
+    return item;
 }
 
 

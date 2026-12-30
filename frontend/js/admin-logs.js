@@ -94,16 +94,45 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
 
-            logsTableBody.innerHTML += `
-                <tr>
-                    <td>#${log.id}</td>
-                    <td>${log.user_id ? '#' + log.user_id : '<span style="color:gray;">N/A</span>'}</td>
-                    <td><strong>${log.user_name}</strong></td>
-                    <td><span class="role-badge ${roleClass}">${log.user_role.replace('_', ' ').toUpperCase()}</span></td>
-                    <td>${log.action_description}</td>
-                    <td>${formattedDate}</td>
-                </tr>
-            `;
+            const tr = document.createElement("tr");
+
+            const tdId = document.createElement("td");
+            tdId.textContent = `#${log.id}`;
+
+            const tdUserId = document.createElement("td");
+            if (log.user_id) {
+                tdUserId.textContent = `#${log.user_id}`;
+            } else {
+                const naSpan = document.createElement("span");
+                naSpan.style.color = "gray";
+                naSpan.textContent = "N/A";
+                tdUserId.appendChild(naSpan);
+            }
+
+            const tdName = document.createElement("td");
+            const strongName = document.createElement("strong");
+            strongName.textContent = log.user_name || "—";
+            tdName.appendChild(strongName);
+
+            const tdRole = document.createElement("td");
+            const roleSpan = document.createElement("span");
+            roleSpan.className = `role-badge ${roleClass}`;
+            roleSpan.textContent = String(log.user_role || "").replace("_", " ").toUpperCase();
+            tdRole.appendChild(roleSpan);
+
+            const tdAction = document.createElement("td");
+            tdAction.textContent = log.action_description || "—";
+
+            const tdDate = document.createElement("td");
+            tdDate.textContent = formattedDate;
+
+            tr.appendChild(tdId);
+            tr.appendChild(tdUserId);
+            tr.appendChild(tdName);
+            tr.appendChild(tdRole);
+            tr.appendChild(tdAction);
+            tr.appendChild(tdDate);
+            logsTableBody.appendChild(tr);
         });
 
         pageIndicator.textContent = `Showing ${startIndex + 1} to ${endIndex} of ${totalFiltered} entries`;

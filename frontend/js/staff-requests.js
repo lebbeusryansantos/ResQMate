@@ -235,41 +235,99 @@ function renderTableDOM(requests) {
 
     requests.forEach(r => {
         const status = (r.status || "processing").toLowerCase();
+        const safeStatusClass = status.replace(/[^a-z0-9_-]/gi, "");
         const priority = (r.priority_level || "medium").toLowerCase();
+        const safePriorityClass = priority.replace(/[^a-z0-9_-]/gi, "");
         const date = r.date_requested
             ? new Date(r.date_requested).toLocaleDateString("en-PH")
             : "—";
         const resource = r.distribution
-            ? `${r.distribution.resource_name} (×${r.distribution.quantity_given})`
+            ? `${r.distribution.resource_name || "—"} (×${r.distribution.quantity_given})`
             : "—";
 
-        // Only "processing" requests can be marked completed
-        const actionBtn = status === "processing"
-            ? `<button class="rq-btn-approve"
-                onclick="openDocumentationModal(${r.request_id})">
-                <i class="fas fa-check me-1"></i>
-                Submit Documentation
-            </button>`
-            : `<span style="color:#d97706; font-size:12px; font-weight:600;">
-                    <i class="fas fa-clock me-1"></i>
-                    Awaiting Admin Review
-                </span>`;
+        const tr = document.createElement("tr");
+        tr.dataset.status = status;
 
-        tbody.innerHTML += `
-            <tr data-status="${status}">
-                <td class="fw-semibold">#${String(r.request_id).padStart(4, "0")}</td>
-                <td>${r.full_name || "—"}</td>
-                <td>${r.category_name || "—"}</td>
-                <td>${r.location_name || "—"}</td>
-                <td><span class="rq-badge rq-badge-${priority}">${priority.toUpperCase()}</span></td>
-                <td>${resource}</td>
-                <td><span class="rq-badge rq-badge-${status}">${r.status.replace(/_/g, ' ').toUpperCase()}</span></td>
-                <td>${date}</td>
-                <td>
-                    <button class="rq-btn-view me-1" onclick="viewRequest(${r.request_id}, '${r.full_name || ""}', '${r.category_name || ""}', '${r.location_name || ""}', '${r.priority_level || ""}', '${r.status || ""}', '${r.date_requested || ""}', '${r.requested_items_summary || ""}')">View</button>
-                    ${actionBtn}
-                </td>
-            </tr>`;
+        const tdId = document.createElement("td");
+        tdId.className = "fw-semibold";
+        tdId.textContent = `#${String(r.request_id).padStart(4, "0")}`;
+
+        const tdName = document.createElement("td");
+        tdName.textContent = r.full_name || "—";
+
+        const tdCat = document.createElement("td");
+        tdCat.textContent = r.category_name || "—";
+
+        const tdLoc = document.createElement("td");
+        tdLoc.textContent = r.location_name || "—";
+
+        const tdPriority = document.createElement("td");
+        const priorityBadge = document.createElement("span");
+        priorityBadge.className = `rq-badge rq-badge-${safePriorityClass}`;
+        priorityBadge.textContent = priority.toUpperCase();
+        tdPriority.appendChild(priorityBadge);
+
+        const tdResource = document.createElement("td");
+        tdResource.textContent = resource;
+
+        const tdStatus = document.createElement("td");
+        const statusBadge = document.createElement("span");
+        statusBadge.className = `rq-badge rq-badge-${safeStatusClass}`;
+        statusBadge.textContent = (r.status || "processing").replace(/_/g, " ").toUpperCase();
+        tdStatus.appendChild(statusBadge);
+
+        const tdDate = document.createElement("td");
+        tdDate.textContent = date;
+
+        const tdAction = document.createElement("td");
+        const viewBtn = document.createElement("button");
+        viewBtn.className = "rq-btn-view me-1";
+        viewBtn.textContent = "View";
+        viewBtn.addEventListener("click", () => {
+            viewRequest(
+                r.request_id,
+                r.full_name || "",
+                r.category_name || "",
+                r.location_name || "",
+                r.priority_level || "",
+                r.status || "",
+                r.date_requested || "",
+                r.requested_items_summary || ""
+            );
+        });
+        tdAction.appendChild(viewBtn);
+
+        if (status === "processing") {
+            const docBtn = document.createElement("button");
+            docBtn.className = "rq-btn-approve";
+            const checkIcon = document.createElement("i");
+            checkIcon.className = "fas fa-check me-1";
+            docBtn.appendChild(checkIcon);
+            docBtn.appendChild(document.createTextNode(" Submit Documentation"));
+            docBtn.addEventListener("click", () => openDocumentationModal(r.request_id));
+            tdAction.appendChild(docBtn);
+        } else {
+            const reviewSpan = document.createElement("span");
+            reviewSpan.style.color = "#d97706";
+            reviewSpan.style.fontSize = "12px";
+            reviewSpan.style.fontWeight = "600";
+            const clockIcon = document.createElement("i");
+            clockIcon.className = "fas fa-clock me-1";
+            reviewSpan.appendChild(clockIcon);
+            reviewSpan.appendChild(document.createTextNode(" Awaiting Admin Review"));
+            tdAction.appendChild(reviewSpan);
+        }
+
+        tr.appendChild(tdId);
+        tr.appendChild(tdName);
+        tr.appendChild(tdCat);
+        tr.appendChild(tdLoc);
+        tr.appendChild(tdPriority);
+        tr.appendChild(tdResource);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdDate);
+        tr.appendChild(tdAction);
+        tbody.appendChild(tr);
     });
 
 }
@@ -281,24 +339,44 @@ function renderTableDOM(requests) {
    ============================================================ */
 function viewRequest(id, name, type, location, priority, status, date, requestedItems) {
 
-    const statusClass = (status || "").toLowerCase();
+    const statusClass = (status || "").toLowerCase().replace(/[^a-z0-9_-]/gi, "");
     const formatted = date ? new Date(date).toLocaleDateString("en-PH") : "—";
     const itemsSummary = requestedItems || "None specified";
 
-    document.getElementById("customRequestDetailBody").innerHTML = `
-        <table class="request-details-table">
-            <tr><th>Request ID</th><td>#${String(id).padStart(4, "0")}</td></tr>
-            <tr><th>Requester</th><td>${name || "—"}</td></tr>
-            <tr><th>Type</th><td>${type || "—"}</td></tr>
-            <tr><th>Location</th><td>${location || "—"}</td></tr>
-            <tr><th>Priority</th><td>${priority || "—"}</td></tr>
-            <tr><th>Status</th>
-                <td><span class="rq-badge rq-badge-${statusClass}">${status || "—"}</span></td>
-            </tr>
-            <tr><th>Specific Supplies</th><td>${itemsSummary}</td></tr>
-            <tr><th>Date Submitted</th><td>${formatted}</td></tr>
-        </table>`;
+    const container = document.getElementById("customRequestDetailBody");
+    container.textContent = "";
 
+    const table = document.createElement("table");
+    table.className = "request-details-table";
+
+    const addRow = (label, value, isBadge = false) => {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.textContent = label;
+        const td = document.createElement("td");
+        if (isBadge) {
+            const badge = document.createElement("span");
+            badge.className = `rq-badge rq-badge-${statusClass}`;
+            badge.textContent = value;
+            td.appendChild(badge);
+        } else {
+            td.textContent = value;
+        }
+        tr.appendChild(th);
+        tr.appendChild(td);
+        table.appendChild(tr);
+    };
+
+    addRow("Request ID", `#${String(id).padStart(4, "0")}`);
+    addRow("Requester", name || "—");
+    addRow("Type", type || "—");
+    addRow("Location", location || "—");
+    addRow("Priority", priority || "—");
+    addRow("Status", status || "—", true);
+    addRow("Specific Supplies", itemsSummary);
+    addRow("Date Submitted", formatted);
+
+    container.appendChild(table);
     document.getElementById("requestModal").classList.add("show");
 }
 

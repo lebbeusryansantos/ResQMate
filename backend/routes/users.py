@@ -65,7 +65,7 @@ class RegisterRequest(BaseModel):
     emergency_contact_name: str = ""
     emergency_contact_number: str = ""
     dob:          str = "2000-01-01"
-    role:         str = "community_user"   # fixed: must match DB enum
+    role:         Optional[str] = "community_user"  # ignored on public signup; kept optional for client compatibility
 
 
 class LoginRequest(BaseModel):
@@ -143,14 +143,8 @@ def get_users(admin: dict = Depends(get_current_admin)):
 @router.post("/register")
 def register_user(data: RegisterRequest):
 
-    # Map display role to DB enum value
-    role_map = {
-        "community_user": "community_user",
-        "community":      "community_user",
-        "staff":          "staff",
-        "admin":          "admin",
-    }
-    db_role = role_map.get(data.role, "community_user")
+    # Public registration must always create a community_user account; never trust client-supplied roles
+    db_role = "community_user"
 
     if " " in data.email:
         raise HTTPException(status_code=400, detail="Email address must not contain spaces.")

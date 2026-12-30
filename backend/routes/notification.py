@@ -11,11 +11,12 @@ def get_notifications(user: dict = Depends(get_current_user)):
     query = text("""
         SELECT *
         FROM notifications
+        WHERE user_id = :user_id
         ORDER BY created_at DESC
     """)
 
     with engine.connect() as conn:
-        result = conn.execute(query)
+        result = conn.execute(query, {"user_id": user["user_id"]})
 
         notifications = []
 
@@ -33,7 +34,7 @@ def get_notifications(user: dict = Depends(get_current_user)):
 
 
 @router.post("/create")
-def create_notification(user_id: int, title: str, message: str, user: dict = Depends(get_current_user)):
+def create_notification(user_id: int, title: str, message: str, admin: dict = Depends(get_current_admin)):
 
     query = text("""
         INSERT INTO notifications

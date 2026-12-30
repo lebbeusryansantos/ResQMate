@@ -158,32 +158,50 @@ function renderUsersDOM(users) {
                     ? "STAFF"
                     : "USER";
 
-        usersTableBody.innerHTML += `
-            <tr data-role="${user.role}">
-                <td>${user.user_id}</td>
-                <td>${user.full_name}</td>
-                <td>${user.email}</td>
-                <td>${user.phone_number || "—"}</td>
-                <td>
-                    <span class="rq-badge ${roleClass}">
-                        ${roleText}
-                    </span>
-                </td>
-                <td>
-                    <button
-                        class="rq-btn-edit"
-                        onclick="editUser(${user.user_id})">
-                        Edit
-                    </button>
+        const tr = document.createElement("tr");
+        tr.dataset.role = user.role || "";
 
-                    <button
-                        class="rq-btn-delete"
-                        onclick="deleteUser(${user.user_id})">
-                        Delete
-                    </button>
-                </td>
-            </tr>
-        `;
+        const tdId = document.createElement("td");
+        tdId.textContent = String(user.user_id);
+
+        const tdName = document.createElement("td");
+        tdName.textContent = user.full_name || "—";
+
+        const tdEmail = document.createElement("td");
+        tdEmail.textContent = user.email || "—";
+
+        const tdPhone = document.createElement("td");
+        tdPhone.textContent = user.phone_number || "—";
+
+        const tdRole = document.createElement("td");
+        const roleBadge = document.createElement("span");
+        roleBadge.className = `rq-badge ${roleClass}`;
+        roleBadge.textContent = roleText;
+        tdRole.appendChild(roleBadge);
+
+        const tdActions = document.createElement("td");
+        const editBtn = document.createElement("button");
+        editBtn.className = "rq-btn-edit";
+        editBtn.textContent = "Edit";
+        editBtn.addEventListener("click", () => editUser(user.user_id));
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.className = "rq-btn-delete";
+        deleteBtn.textContent = "Delete";
+        deleteBtn.addEventListener("click", () => deleteUser(user.user_id));
+
+        tdActions.appendChild(editBtn);
+        tdActions.appendChild(document.createTextNode(" "));
+        tdActions.appendChild(deleteBtn);
+
+        tr.appendChild(tdId);
+        tr.appendChild(tdName);
+        tr.appendChild(tdEmail);
+        tr.appendChild(tdPhone);
+        tr.appendChild(tdRole);
+        tr.appendChild(tdActions);
+
+        usersTableBody.appendChild(tr);
     });
 }
 

@@ -10,8 +10,19 @@ from backend.security import get_current_user, get_current_admin, get_current_cu
 router = APIRouter()
 
 
+ALLOWED_REQUEST_STATUSES = {
+    "pending",
+    "awaiting_confirmation",
+    "processing",
+    "awaiting_verification",
+    "completed",
+    "rejected",
+    "cancelled",
+}
+
+
 class CreateRequestData(BaseModel):
-    user_id: int
+    user_id: Optional[int] = None  # ignored; owner is always derived from authenticated JWT
     assistance_type: str
     barangay: str
     city: str
@@ -26,36 +37,80 @@ class CreateRequestData(BaseModel):
 
 @router.get("/")
 def get_requests(user: dict = Depends(require_role(["admin", "staff"]))):
-    query = text("""
-        SELECT
-            ar.*,
-            c.category_name,
-            l.location_name,
-            CONCAT_WS(' ', u.first_name, u.last_name) AS full_name,
-            CONCAT_WS(' ', staff.first_name, staff.last_name) AS assigned_staff
+    params = {}
+    if user["role"] == "staff":
+        query = text("""
+            SELECT
+                ar.*,
+                c.category_name,
+                l.location_name,
+                CONCAT_WS(' ', u.first_name, u.last_name) AS full_name,
+                CONCAT_WS(' ', staff.first_name, staff.last_name) AS assigned_staff
 
-        FROM assistance_requests ar
+            FROM assistance_requests ar
 
-        LEFT JOIN categories c
-            ON ar.category_id = c.category_id
+            INNER JOIN (
+                SELECT DISTINCT request_id, staff_id
+                FROM distributions
+                WHERE staff_id = :staff_id
+            ) d
+                ON ar.request_id = d.request_id
 
-        LEFT JOIN locations l
-            ON ar.location_id = l.location_id
+            LEFT JOIN categories c
+                ON ar.category_id = c.category_id
 
-        LEFT JOIN users u
-            ON ar.user_id = u.user_id
+            LEFT JOIN locations l
+                ON ar.location_id = l.location_id
 
-        LEFT JOIN distributions d
-            ON ar.request_id = d.request_id
+            LEFT JOIN users u
+                ON ar.user_id = u.user_id
 
-        LEFT JOIN users staff
-            ON d.staff_id = staff.user_id
+            LEFT JOIN users staff
+                ON d.staff_id = staff.user_id
 
-        ORDER BY ar.request_id DESC
-    """)
+            ORDER BY ar.request_id DESC
+        """)
+        params["staff_id"] = user["user_id"]
+    else:
+        query = text("""
+            SELECT
+                ar.*,
+                c.category_name,
+                l.location_name,
+                CONCAT_WS(' ', u.first_name, u.last_name) AS full_name,
+                CONCAT_WS(' ', staff.first_name, staff.last_name) AS assigned_staff
+
+            FROM assistance_requests ar
+
+            LEFT JOIN categories c
+                ON ar.category_id = c.category_id
+
+            LEFT JOIN locations l
+                ON ar.location_id = l.location_id
+
+            LEFT JOIN users u
+                ON ar.user_id = u.user_id
+
+            LEFT JOIN (
+                SELECT d1.request_id, d1.staff_id
+                FROM distributions d1
+                INNER JOIN (
+                    SELECT request_id, MAX(distribution_id) AS latest_distribution_id
+                    FROM distributions
+                    GROUP BY request_id
+                ) latest
+                    ON d1.distribution_id = latest.latest_distribution_id
+            ) d
+                ON ar.request_id = d.request_id
+
+            LEFT JOIN users staff
+                ON d.staff_id = staff.user_id
+
+            ORDER BY ar.request_id DESC
+        """)
 
     with engine.connect() as conn:
-        result = conn.execute(query)
+        result = conn.execute(query, params)
 
         requests = []
 
@@ -87,7 +142,8 @@ def get_requests(user: dict = Depends(require_role(["admin", "staff"]))):
 
 @router.get("/{request_id}")
 def get_request(request_id: int, user: dict = Depends(get_current_user)):
-    query = text("""
+    role = user["role"]
+    base_select = """
         SELECT
             ar.*,
             c.category_name,
@@ -104,23 +160,51 @@ def get_request(request_id: int, user: dict = Depends(get_current_user)):
 
         LEFT JOIN locations l
             ON ar.location_id = l.location_id
-
-        WHERE ar.request_id = :request_id
-    """)
+    """
 
     with engine.connect() as conn:
-        result = conn.execute(
-            query,
-            {"request_id": request_id}
-        )
-
-        row = result.fetchone()
-
-        if not row:
-            raise HTTPException(
-                status_code=404,
-                detail="Request Not Found"
-            )
+        if role == "admin":
+            row = conn.execute(
+                text(base_select + " WHERE ar.request_id = :request_id"),
+                {"request_id": request_id}
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Request Not Found")
+        elif role == "community_user":
+            row = conn.execute(
+                text(base_select + " WHERE ar.request_id = :request_id AND ar.user_id = :user_id"),
+                {"request_id": request_id, "user_id": user["user_id"]}
+            ).fetchone()
+            if not row:
+                exists = conn.execute(
+                    text("SELECT 1 FROM assistance_requests WHERE request_id = :request_id"),
+                    {"request_id": request_id}
+                ).fetchone()
+                if exists:
+                    raise HTTPException(status_code=403, detail="Forbidden: Cannot view other users' requests")
+                raise HTTPException(status_code=404, detail="Request Not Found")
+        elif role == "staff":
+            row = conn.execute(
+                text(
+                    base_select
+                    + " WHERE ar.request_id = :request_id"
+                    + " AND EXISTS ("
+                    + " SELECT 1 FROM distributions d"
+                    + " WHERE d.request_id = ar.request_id AND d.staff_id = :staff_id"
+                    + " )"
+                ),
+                {"request_id": request_id, "staff_id": user["user_id"]}
+            ).fetchone()
+            if not row:
+                exists = conn.execute(
+                    text("SELECT 1 FROM assistance_requests WHERE request_id = :request_id"),
+                    {"request_id": request_id}
+                ).fetchone()
+                if exists:
+                    raise HTTPException(status_code=403, detail="Forbidden: Request is not assigned to you")
+                raise HTTPException(status_code=404, detail="Request Not Found")
+        else:
+            raise HTTPException(status_code=403, detail="Forbidden: insufficient permissions")
 
         return {
             "request_id": row.request_id,
@@ -146,6 +230,7 @@ def get_request(request_id: int, user: dict = Depends(get_current_user)):
 
 @router.post("/create")
 def create_request(data: CreateRequestData, customer: dict = Depends(get_current_customer)):
+    authenticated_user_id = customer["user_id"]
     assistance_type = data.assistance_type.strip()
     barangay = data.barangay.strip()
     city = data.city.strip()
@@ -215,7 +300,7 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
                 FROM users
                 WHERE user_id = :user_id
             """),
-            {"user_id": data.user_id}
+            {"user_id": authenticated_user_id}
         ).fetchone()
 
         if not user_result:
@@ -345,7 +430,7 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
                 )
             """),
             {
-                "user_id": data.user_id,
+                "user_id": authenticated_user_id,
                 "category_id": category_id,
                 "location_id": location_id,
                 "request_details": request_details,
@@ -364,7 +449,7 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
     return {
         "message": "Request Created Successfully",
         "request_id": request_id,
-        "user_id": data.user_id,
+        "user_id": authenticated_user_id,
         "category": category_name,
         "location": location,
         "priority": priority,
@@ -373,7 +458,16 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
 
 
 @router.put("/{request_id}/status")
-def update_request_status(request_id: int, status: str, updated_by: int, rejection_reason: str = None, priority_level: str = None, admin_feedback: str = None, admin: dict = Depends(get_current_admin)):
+def update_request_status(request_id: int, status: str, updated_by: Optional[int] = None, rejection_reason: str = None, priority_level: str = None, admin_feedback: str = None, admin: dict = Depends(get_current_admin)):
+    normalized_status = status.strip().lower()
+    if normalized_status not in ALLOWED_REQUEST_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid request status. Allowed values: {', '.join(sorted(ALLOWED_REQUEST_STATUSES))}"
+        )
+
+    admin_user_id = admin["user_id"]
+
     with engine.begin() as conn:
         user_result = conn.execute(
             text("""
@@ -408,7 +502,7 @@ def update_request_status(request_id: int, status: str, updated_by: int, rejecti
         """
         
         params = {
-            "status": status,
+            "status": normalized_status,
             "rejection_reason": rejection_reason,
             "request_id": request_id
         }
@@ -438,9 +532,9 @@ def update_request_status(request_id: int, status: str, updated_by: int, rejecti
             """),
             {
                 "request_id": request_id,
-                "updated_by": updated_by,
-                "status": status,
-                "remarks": f"Status changed to {status}"
+                "updated_by": admin_user_id,
+                "status": normalized_status,
+                "remarks": f"Status changed to {normalized_status}"
             }
         )
 
@@ -462,12 +556,12 @@ def update_request_status(request_id: int, status: str, updated_by: int, rejecti
             {
                 "user_id": user_id,
                 "title": "Request Update",
-                "message": f"Your request status is now {status}"
+                "message": f"Your request status is now {normalized_status}"
             }
         )
 
     from backend.audit import log_audit
-    log_audit(admin, f"Admin {admin.get('full_name', '')} changed status of Request #{request_id} to {status}")
+    log_audit(admin, f"Admin {admin.get('full_name', '')} changed status of Request #{request_id} to {normalized_status}")
 
     return {
         "message": "Request Updated Successfully"
@@ -554,7 +648,7 @@ def submit_feedback(request_id: int, feedback_rating: int, user_feedback: str, u
 
 @router.get("/user/{user_id}")
 def get_user_requests(user_id: int, user: dict = Depends(get_current_user)):
-    if user["role"] == "community_user" and user["user_id"] != user_id:
+    if user["role"] != "admin" and user["user_id"] != user_id:
         raise HTTPException(status_code=403, detail="Forbidden: Cannot view other users' requests")
         
     query = text("""

@@ -129,49 +129,120 @@ function renderDocsDOM(data) {
             statusBadge = "rq-badge-pending";
         }
 
-        let remarksHTML = `
-            <button class="btn-secondary" style="padding: 4px 8px; font-size: 0.8rem;" onclick='viewRemarks(${JSON.stringify(doc.remarks || "")})'>
-                View
-            </button>
-        `;
+        const tr = document.createElement("tr");
 
-        let attachmentsHTML = "";
+        const tdId = document.createElement("td");
+        const strongId = document.createElement("strong");
+        strongId.textContent = `#DOC${doc.documentation_id}`;
+        tdId.appendChild(strongId);
+
+        const tdReq = document.createElement("td");
+        tdReq.textContent = `Dist #${doc.request_id}`;
+
+        const tdStaff = document.createElement("td");
+        tdStaff.textContent = doc.staff_name || "—";
+
+        const tdRemarks = document.createElement("td");
+        const remarksBtn = document.createElement("button");
+        remarksBtn.className = "btn-secondary";
+        remarksBtn.style.padding = "4px 8px";
+        remarksBtn.style.fontSize = "0.8rem";
+        remarksBtn.textContent = "View";
+        remarksBtn.addEventListener("click", () => viewRemarks(doc.remarks || ""));
+        tdRemarks.appendChild(remarksBtn);
+
+        const tdProof = document.createElement("td");
+        let safeProofHref = null;
         if (doc.file_path) {
-            attachmentsHTML += `<a href="${doc.file_path}" target="_blank" class="btn-secondary" style="padding: 4px 8px; font-size: 0.8rem; text-decoration: none;"><i class="fa-solid fa-file"></i> View File</a>`;
+            try {
+                const parsedUrl = new URL(String(doc.file_path).trim());
+                if (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") {
+                    safeProofHref = parsedUrl.href;
+                }
+            } catch (_) {
+                safeProofHref = null;
+            }
+        }
+        if (safeProofHref) {
+            const link = document.createElement("a");
+            link.href = safeProofHref;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.className = "btn-secondary";
+            link.style.padding = "4px 8px";
+            link.style.fontSize = "0.8rem";
+            link.style.textDecoration = "none";
+            const fileIcon = document.createElement("i");
+            fileIcon.className = "fa-solid fa-file";
+            link.appendChild(fileIcon);
+            link.appendChild(document.createTextNode(" View File"));
+            tdProof.appendChild(link);
         } else {
-            attachmentsHTML = "—";
+            tdProof.textContent = "—";
         }
 
-        let actionsHTML = "";
+        const tdStatus = document.createElement("td");
+        const statusSpan = document.createElement("span");
+        statusSpan.className = `rq-badge ${statusBadge}`;
+        statusSpan.textContent = (doc.status || "—").replace(/_/g, " ").toUpperCase();
+        tdStatus.appendChild(statusSpan);
+
+        const tdSubmitted = document.createElement("td");
+        tdSubmitted.textContent = doc.submitted_at ? new Date(doc.submitted_at).toLocaleString() : "—";
+
+        const tdActions = document.createElement("td");
+        tdActions.style.display = "flex";
+        tdActions.style.gap = "5px";
+        tdActions.style.flexWrap = "wrap";
+        tdActions.style.justifyContent = "center";
+
         if (doc.status === "pending_review") {
-            actionsHTML = `
-                <button class="rq-btn-approve" onclick="updateDocStatus(${doc.documentation_id}, 'approve')" style="padding: 6px 12px; margin-right: 5px;">Approve</button>
-                <button class="rq-btn-reject" onclick="updateDocStatus(${doc.documentation_id}, 'reject')" style="padding: 6px 12px;">Reject</button>
-            `;
+            const approveBtn = document.createElement("button");
+            approveBtn.className = "rq-btn-approve";
+            approveBtn.style.padding = "6px 12px";
+            approveBtn.style.marginRight = "5px";
+            approveBtn.textContent = "Approve";
+            approveBtn.addEventListener("click", () => updateDocStatus(doc.documentation_id, "approve"));
+
+            const rejectBtn = document.createElement("button");
+            rejectBtn.className = "rq-btn-reject";
+            rejectBtn.style.padding = "6px 12px";
+            rejectBtn.textContent = "Reject";
+            rejectBtn.addEventListener("click", () => updateDocStatus(doc.documentation_id, "reject"));
+
+            tdActions.appendChild(approveBtn);
+            tdActions.appendChild(rejectBtn);
         } else if (doc.status === "approved") {
-            actionsHTML = `<span style="color: #10b981; font-weight: 500;"><i class="fas fa-check-circle me-1"></i> COMPLETED</span>`;
+            const completedSpan = document.createElement("span");
+            completedSpan.style.color = "#10b981";
+            completedSpan.style.fontWeight = "500";
+            const checkIcon = document.createElement("i");
+            checkIcon.className = "fas fa-check-circle me-1";
+            completedSpan.appendChild(checkIcon);
+            completedSpan.appendChild(document.createTextNode(" COMPLETED"));
+            tdActions.appendChild(completedSpan);
         } else if (doc.status === "rejected") {
-            actionsHTML = `<span style="color: #ef4444; font-weight: 500;"><i class="fas fa-times-circle me-1"></i> REJECTED</span>`;
+            const rejectedSpan = document.createElement("span");
+            rejectedSpan.style.color = "#ef4444";
+            rejectedSpan.style.fontWeight = "500";
+            const timesIcon = document.createElement("i");
+            timesIcon.className = "fas fa-times-circle me-1";
+            rejectedSpan.appendChild(timesIcon);
+            rejectedSpan.appendChild(document.createTextNode(" REJECTED"));
+            tdActions.appendChild(rejectedSpan);
         } else {
-            actionsHTML = "—";
+            tdActions.textContent = "—";
         }
 
-        tbody.innerHTML += `
-            <tr>
-                <td><strong>#DOC${doc.documentation_id}</strong></td>
-                <td>Dist #${doc.request_id}</td>
-                <td>${doc.staff_name || "—"}</td>
-                <td>${remarksHTML}</td>
-                <td>${attachmentsHTML}</td>
-                <td>
-                    <span class="rq-badge ${statusBadge}">
-                        ${(doc.status || "—").replace(/_/g, ' ').toUpperCase()}
-                    </span>
-                </td>
-                <td>${doc.submitted_at ? new Date(doc.submitted_at).toLocaleString() : '—'}</td>
-                <td style="display: flex; gap: 5px; flex-wrap: wrap; justify-content: center;">${actionsHTML}</td>
-            </tr>
-        `;
+        tr.appendChild(tdId);
+        tr.appendChild(tdReq);
+        tr.appendChild(tdStaff);
+        tr.appendChild(tdRemarks);
+        tr.appendChild(tdProof);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdSubmitted);
+        tr.appendChild(tdActions);
+        tbody.appendChild(tr);
     });
 }
 

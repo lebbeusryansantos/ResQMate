@@ -86,26 +86,67 @@ function renderRequestsTable(data = requestsData) {
 
     data.forEach(request => {
         const status = (request.status || "pending").toLowerCase();
+        const safeStatusClass = status.replace(/[^a-z0-9_-]/gi, "");
         const priority = (request.priority_level || "medium").toLowerCase();
+        const safePriorityClass = priority.replace(/[^a-z0-9_-]/gi, "");
 
-        let actionBtns = `
-            <button class="rq-btn-view" title="View Details"
-                onclick="viewRequest(${request.request_id})">
-                <i class="fa-solid fa-eye"></i> View Details
-            </button>`;
+        const tr = document.createElement("tr");
+        tr.dataset.status = status;
 
-        tbody.innerHTML += `
-            <tr data-status="${status}">
-                <td><strong>#${request.request_id}</strong></td>
-                <td>${request.full_name || "—"}</td>
-                <td>${request.calamity_type || "—"}</td>
-                <td>${request.location_name || "—"}</td>
-                <td><span class="rq-badge rq-badge-${priority}">${priority.toUpperCase()}</span></td>
-                <td><span class="rq-badge rq-badge-${status}">${request.status.replace(/_/g, ' ').toUpperCase()}</span></td>
-                <td>${request.assigned_staff || "Not Assigned"}</td>
-                <td style="display: flex; gap: 5px; flex-wrap: wrap;">${actionBtns}</td>
-            </tr>
-        `;
+        const tdId = document.createElement("td");
+        const strongId = document.createElement("strong");
+        strongId.textContent = `#${request.request_id}`;
+        tdId.appendChild(strongId);
+
+        const tdName = document.createElement("td");
+        tdName.textContent = request.full_name || "—";
+
+        const tdCalamity = document.createElement("td");
+        tdCalamity.textContent = request.calamity_type || "—";
+
+        const tdLocation = document.createElement("td");
+        tdLocation.textContent = request.location_name || "—";
+
+        const tdPriority = document.createElement("td");
+        const priorityBadge = document.createElement("span");
+        priorityBadge.className = `rq-badge rq-badge-${safePriorityClass}`;
+        priorityBadge.textContent = priority.toUpperCase();
+        tdPriority.appendChild(priorityBadge);
+
+        const tdStatus = document.createElement("td");
+        const statusBadge = document.createElement("span");
+        statusBadge.className = `rq-badge rq-badge-${safeStatusClass}`;
+        statusBadge.textContent = (request.status || "pending").replace(/_/g, " ").toUpperCase();
+        tdStatus.appendChild(statusBadge);
+
+        const tdStaff = document.createElement("td");
+        tdStaff.textContent = request.assigned_staff || "Not Assigned";
+
+        const tdActions = document.createElement("td");
+        tdActions.style.display = "flex";
+        tdActions.style.gap = "5px";
+        tdActions.style.flexWrap = "wrap";
+
+        const viewBtn = document.createElement("button");
+        viewBtn.className = "rq-btn-view";
+        viewBtn.title = "View Details";
+        const eyeIcon = document.createElement("i");
+        eyeIcon.className = "fa-solid fa-eye";
+        viewBtn.appendChild(eyeIcon);
+        viewBtn.appendChild(document.createTextNode(" View Details"));
+        viewBtn.addEventListener("click", () => viewRequest(request.request_id));
+        tdActions.appendChild(viewBtn);
+
+        tr.appendChild(tdId);
+        tr.appendChild(tdName);
+        tr.appendChild(tdCalamity);
+        tr.appendChild(tdLocation);
+        tr.appendChild(tdPriority);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdStaff);
+        tr.appendChild(tdActions);
+
+        tbody.appendChild(tr);
     });
 }
 
@@ -402,8 +443,24 @@ window.viewRequest = function (requestId) {
 
     const renderActions = () => {
         if (!actionContainer) return;
-        actionContainer.innerHTML = "";
-        
+        actionContainer.textContent = "";
+
+        const makeActionButton = (className, iconClass, label, onClick, extraStyles = null) => {
+            const btn = document.createElement("button");
+            btn.className = className;
+            if (extraStyles) Object.assign(btn.style, extraStyles);
+            const icon = document.createElement("i");
+            icon.className = iconClass;
+            btn.appendChild(icon);
+            btn.appendChild(document.createTextNode(` ${label}`));
+            btn.addEventListener("click", onClick);
+            return btn;
+        };
+
+        const closeViewModal = () => {
+            document.getElementById("closeViewModal")?.click();
+        };
+
         if (status === "pending") {
             const currentSelectedPriority = prioritySelect ? prioritySelect.value : request.priority_level;
             const originalPriority = (request.priority_level || "medium").toLowerCase();
@@ -414,38 +471,53 @@ window.viewRequest = function (requestId) {
             }
 
             if (isPriorityChanged) {
-                actionContainer.innerHTML += `
-                    <button class="rq-btn-approve" onclick="updateStatus(${request.request_id}, 'awaiting_confirmation', document.getElementById('modalPriorityEdit').value, document.getElementById('adminFeedback').value); document.getElementById('closeViewModal').click();">
-                        <i class="fa-solid fa-paper-plane"></i> Send for User Confirmation
-                    </button>
-                    <button class="rq-btn-reject" onclick="rejectRequest(${request.request_id}); document.getElementById('closeViewModal').click();">
-                        <i class="fa-solid fa-xmark"></i> Reject
-                    </button>
-                `;
+                actionContainer.appendChild(
+                    makeActionButton("rq-btn-approve", "fa-solid fa-paper-plane", "Send for User Confirmation", () => {
+                        updateStatus(
+                            request.request_id,
+                            "awaiting_confirmation",
+                            document.getElementById("modalPriorityEdit").value,
+                            document.getElementById("adminFeedback").value
+                        );
+                        closeViewModal();
+                    })
+                );
+                actionContainer.appendChild(
+                    makeActionButton("rq-btn-reject", "fa-solid fa-xmark", "Reject", () => {
+                        rejectRequest(request.request_id);
+                        closeViewModal();
+                    })
+                );
             } else {
-                actionContainer.innerHTML += `
-                    <button class="rq-btn-approve" onclick="updateStatus(${request.request_id}, 'processing'); document.getElementById('closeViewModal').click();">
-                        <i class="fa-solid fa-check"></i> Process
-                    </button>
-                    <button class="rq-btn-reject" onclick="rejectRequest(${request.request_id}); document.getElementById('closeViewModal').click();">
-                        <i class="fa-solid fa-xmark"></i> Reject
-                    </button>
-                `;
+                actionContainer.appendChild(
+                    makeActionButton("rq-btn-approve", "fa-solid fa-check", "Process", () => {
+                        updateStatus(request.request_id, "processing");
+                        closeViewModal();
+                    })
+                );
+                actionContainer.appendChild(
+                    makeActionButton("rq-btn-reject", "fa-solid fa-xmark", "Reject", () => {
+                        rejectRequest(request.request_id);
+                        closeViewModal();
+                    })
+                );
             }
         } else if (status === "processing") {
-            actionContainer.innerHTML += `
-                <button class="rq-btn-approve" onclick="updateStatus(${request.request_id}, 'completed'); document.getElementById('closeViewModal').click();">
-                    <i class="fa-solid fa-flag-checkered"></i> Complete
-                </button>
-            `;
+            actionContainer.appendChild(
+                makeActionButton("rq-btn-approve", "fa-solid fa-flag-checkered", "Complete", () => {
+                    updateStatus(request.request_id, "completed");
+                    closeViewModal();
+                })
+            );
         }
-        
+
         if (status === "rejected" || status === "completed") {
-            actionContainer.innerHTML += `
-                <button class="rq-btn-reject" style="background-color: #dc3545; color: white;" onclick="deleteRequest(${request.request_id}); document.getElementById('closeViewModal').click();">
-                    <i class="fa-solid fa-trash"></i> Delete
-                </button>
-            `;
+            actionContainer.appendChild(
+                makeActionButton("rq-btn-reject", "fa-solid fa-trash", "Delete", () => {
+                    deleteRequest(request.request_id);
+                    closeViewModal();
+                }, { backgroundColor: "#dc3545", color: "white" })
+            );
         }
     };
 

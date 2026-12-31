@@ -307,6 +307,16 @@ document.getElementById(
         return;
     }
 
+    if (!editingUserId) {
+        if (!password || password.length < 8) {
+            alert("Password is required and must be at least 8 characters when creating a user.");
+            return;
+        }
+    } else if (password && password.length < 8) {
+        alert("New password must be at least 8 characters.");
+        return;
+    }
+
     const saveBtn =
         document.getElementById(
             "saveUserBtn"
@@ -334,7 +344,7 @@ document.getElementById(
                         phone_number: phone,
                         emergency_contact_name: emergencyContactName,
                         emergency_contact_number: emergencyContactNumber,
-                        password: password || "ResQMate2024!",
+                        password,
                         role
                     })
                 }

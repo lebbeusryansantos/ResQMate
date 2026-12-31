@@ -1,23 +1,54 @@
+import logging
 import math
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from passlib.context import CryptContext
 
 from backend.audit import log_audit
 from backend.database import engine
 from backend.security import get_current_user, get_current_admin, create_access_token
 
+logger = logging.getLogger(__name__)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 MAX_FAILED_LOGIN_ATTEMPTS = 3
 LOCKOUT_DURATION_MINUTES = 3
+MIN_PASSWORD_LENGTH = 8
 _DUMMY_PASSWORD_HASH = pwd_context.hash("resqmate-dummy-timing-guard")
 _BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+_SUPPORTED_ROLE_MAP = {
+    "community_user": "community_user",
+    "community": "community_user",
+    "staff": "staff",
+    "admin": "admin",
+}
 
 router = APIRouter()
+
+
+def _resolve_supported_role(raw_role: Optional[str]) -> str:
+    """Validate and normalize a role value against the supported role mapping."""
+    normalized = (raw_role or "").strip().lower()
+    if normalized not in _SUPPORTED_ROLE_MAP:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported role. Allowed values: community_user, staff, admin.",
+        )
+    return _SUPPORTED_ROLE_MAP[normalized]
+
+
+def _validate_new_password(password: str) -> None:
+    """Require at least MIN_PASSWORD_LENGTH non-whitespace characters without altering the password."""
+    non_whitespace_count = sum(1 for ch in password if not ch.isspace())
+    if non_whitespace_count < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must contain at least {MIN_PASSWORD_LENGTH} non-whitespace characters.",
+        )
 
 
 def _utc_now_naive() -> datetime:
@@ -141,7 +172,7 @@ class CreateUserRequest(BaseModel):
     phone_number: str = ""
     emergency_contact_name: str = ""
     emergency_contact_number: str = ""
-    password:  str = "ResQMate2024!"   # temp default
+    password:  str
     role:      str = "community_user"
 
 
@@ -260,20 +291,17 @@ def register_user(data: RegisterRequest):
 
 
 # =========================
-# =========================
 # CREATE USER (admin panel)
 # =========================
 
 @router.post("/create")
 def create_user(data: CreateUserRequest, admin: dict = Depends(get_current_admin)):
 
-    role_map = {
-        "community_user": "community_user",
-        "community":      "community_user",
-        "staff":          "staff",
-        "admin":          "admin",
-    }
-    db_role = role_map.get(data.role, "community_user")
+    if " " in data.email:
+        raise HTTPException(status_code=400, detail="Email address must not contain spaces.")
+
+    _validate_new_password(data.password)
+    db_role = _resolve_supported_role(data.role)
 
     if data.phone_number:
         if not data.phone_number.isdigit() or len(data.phone_number) != 11 or not data.phone_number.startswith("09"):
@@ -323,8 +351,7 @@ def create_user(data: CreateUserRequest, admin: dict = Depends(get_current_admin
 
         user_id = result.lastrowid
 
-    from backend.audit import log_audit
-    log_audit(admin, f"Admin {admin.get('full_name', '')} created user account {data.email}")
+    log_audit(admin, f"Admin created user account #{user_id} ({data.email})")
 
     return {
         "message":  "User created successfully",
@@ -535,6 +562,9 @@ def update_user(
     admin: dict = Depends(get_current_admin)
 ):
 
+    if " " in data.email:
+        raise HTTPException(status_code=400, detail="Email address must not contain spaces.")
+
     if data.phone_number:
         if not data.phone_number.isdigit() or len(data.phone_number) != 11 or not data.phone_number.startswith("09"):
             raise HTTPException(status_code=400, detail="Phone number must be exactly 11 digits, start with 09, and contain no letters or spaces.")
@@ -542,6 +572,13 @@ def update_user(
     if data.emergency_contact_number:
         if not data.emergency_contact_number.isdigit() or len(data.emergency_contact_number) != 11 or not data.emergency_contact_number.startswith("09"):
             raise HTTPException(status_code=400, detail="Emergency contact number must be exactly 11 digits, start with 09, and contain no letters or spaces.")
+
+    password_changed = False
+    new_password_hash = None
+    if data.password is not None and data.password != "":
+        _validate_new_password(data.password)
+        password_changed = True
+        new_password_hash = pwd_context.hash(data.password)
 
     with engine.begin() as conn:
 
@@ -553,19 +590,15 @@ def update_user(
 
         if not target_user:
             raise HTTPException(status_code=404, detail="User not found")
-            
+
         # 2. Determine db_role
-            if not data.role or data.role.strip() == "":
-                db_role = target_user.role
-            else:
-                role_map = {
-                    "community_user": "community_user",
-                    "community": "community_user",
-                    "staff": "staff",
-                    "admin": "admin",
-                }
-                # Preserve original role if the role is unrecognized
-                db_role = role_map.get(data.role, target_user.role)
+        if data.role is None or data.role.strip() == "":
+            db_role = target_user.role
+        else:
+            db_role = _resolve_supported_role(data.role)
+
+        if user_id == admin["user_id"] and db_role != "admin":
+            raise HTTPException(status_code=400, detail="Cannot remove your own admin role.")
 
         # 3. Check email uniqueness
         existing_email = conn.execute(
@@ -587,8 +620,9 @@ def update_user(
                 raise HTTPException(status_code=400, detail="Phone number already registered")
 
         # 5. Execute Update
-        if data.password:
-            result = conn.execute(
+        if password_changed:
+            # Invalidate active sessions and clear lockout state on admin-assisted password reset
+            conn.execute(
                 text("""
                     UPDATE users
                     SET
@@ -599,7 +633,10 @@ def update_user(
                         phone_number = :phone_number,
                         emergency_contact_name = :emergency_contact_name,
                         emergency_contact_number = :emergency_contact_number,
-                        password = :password
+                        password = :password,
+                        session_token = NULL,
+                        failed_login_attempts = 0,
+                        locked_until = NULL
                     WHERE user_id = :user_id
                 """),
                 {
@@ -611,11 +648,11 @@ def update_user(
                     "phone_number": data.phone_number,
                     "emergency_contact_name": data.emergency_contact_name,
                     "emergency_contact_number": data.emergency_contact_number,
-                    "password": pwd_context.hash(data.password)
+                    "password": new_password_hash
                 }
             )
         else:
-            result = conn.execute(
+            conn.execute(
                 text("""
                     UPDATE users
                     SET
@@ -640,14 +677,23 @@ def update_user(
                 }
             )
 
+    if password_changed:
+        log_audit(admin, f"Admin updated user account #{user_id} ({data.email}) and reset password")
+    else:
+        log_audit(admin, f"Admin updated user account #{user_id} ({data.email})")
+
     return {
         "message": "User updated successfully"
     }
 
 # =========================
 # DELETE USER
+# =========================
 @router.delete("/{user_id}")
 def delete_user(user_id: int, admin: dict = Depends(get_current_admin)):
+    if user_id == admin["user_id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete your own account.")
+
     try:
         with engine.begin() as conn:
             # Fetch user details before deletion
@@ -669,5 +715,12 @@ def delete_user(user_id: int, admin: dict = Depends(get_current_admin)):
         return {"message": "User deleted successfully"}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to delete user: {str(e)}")
+    except IntegrityError:
+        logger.warning("Cannot delete user_id=%s due to related database records", user_id)
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete user because related records exist."
+        )
+    except Exception:
+        logger.exception("Unexpected error deleting user_id=%s", user_id)
+        raise HTTPException(status_code=500, detail="Failed to delete user.")

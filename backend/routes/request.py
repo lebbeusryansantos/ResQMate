@@ -20,6 +20,20 @@ ALLOWED_REQUEST_STATUSES = {
     "cancelled",
 }
 
+CUSTOMER_ALLOWED_PRIORITIES = {"low", "medium", "high"}
+ADMIN_ALLOWED_PRIORITIES = {"low", "medium", "high", "critical"}
+
+
+def _normalize_priority(raw_priority: str, *, allowed: set[str]) -> str:
+    """Normalize and validate request priority against an explicit allowlist."""
+    normalized = (raw_priority or "").strip().lower()
+    if normalized not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid priority level. Allowed values: {', '.join(sorted(allowed))}."
+        )
+    return normalized
+
 
 class CreateRequestData(BaseModel):
     user_id: Optional[int] = None  # ignored; owner is always derived from authenticated JWT
@@ -244,7 +258,6 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
 
     location = f"{barangay}, {city}, {province}, {region}"
     request_details = data.request_details.strip()
-    priority = data.priority.strip()
 
     category_mapping = {
         "Food": "Food",
@@ -252,12 +265,6 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
         "Shelter": "Shelter",
         "Medicine": "Medicine",
         "Other": "Other"
-    }
-
-    priority_mapping = {
-        "Low": "low",
-        "Medium": "medium",
-        "High": "high"
     }
 
     if len(request_details) < 30:
@@ -272,11 +279,7 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
             detail="Invalid assistance type."
         )
 
-    if priority not in priority_mapping:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid priority level."
-        )
+    database_priority = _normalize_priority(data.priority, allowed=CUSTOMER_ALLOWED_PRIORITIES)
 
     if not location:
         raise HTTPException(
@@ -291,7 +294,6 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
         )
 
     category_name = category_mapping[assistance_type]
-    database_priority = priority_mapping[priority]
 
     with engine.begin() as conn:
         user_result = conn.execute(
@@ -452,19 +454,23 @@ def create_request(data: CreateRequestData, customer: dict = Depends(get_current
         "user_id": authenticated_user_id,
         "category": category_name,
         "location": location,
-        "priority": priority,
+        "priority": database_priority,
         "status": "pending"
     }
 
 
 @router.put("/{request_id}/status")
-def update_request_status(request_id: int, status: str, updated_by: Optional[int] = None, rejection_reason: str = None, priority_level: str = None, admin_feedback: str = None, admin: dict = Depends(get_current_admin)):
+def update_request_status(request_id: int, status: str, updated_by: Optional[int] = None, rejection_reason: str = None, priority_level: Optional[str] = None, admin_feedback: str = None, admin: dict = Depends(get_current_admin)):
     normalized_status = status.strip().lower()
     if normalized_status not in ALLOWED_REQUEST_STATUSES:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid request status. Allowed values: {', '.join(sorted(ALLOWED_REQUEST_STATUSES))}"
         )
+
+    normalized_priority = None
+    if priority_level is not None:
+        normalized_priority = _normalize_priority(priority_level, allowed=ADMIN_ALLOWED_PRIORITIES)
 
     admin_user_id = admin["user_id"]
 
@@ -490,7 +496,7 @@ def update_request_status(request_id: int, status: str, updated_by: Optional[int
         user_id = user_result.user_id
 
         update_clauses = ["status = :status", "rejection_reason = :rejection_reason"]
-        if priority_level:
+        if normalized_priority is not None:
             update_clauses.append("priority_level = :priority_level")
         if admin_feedback is not None:
             update_clauses.append("admin_feedback = :admin_feedback")
@@ -506,8 +512,8 @@ def update_request_status(request_id: int, status: str, updated_by: Optional[int
             "rejection_reason": rejection_reason,
             "request_id": request_id
         }
-        if priority_level:
-            params["priority_level"] = priority_level
+        if normalized_priority is not None:
+            params["priority_level"] = normalized_priority
         if admin_feedback is not None:
             params["admin_feedback"] = admin_feedback
 

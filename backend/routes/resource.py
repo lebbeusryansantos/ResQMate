@@ -1,11 +1,47 @@
-from backend.audit import log_audit
-from fastapi import APIRouter
-from fastapi import APIRouter, HTTPException, Depends
-from backend.security import get_current_user, get_current_admin, require_role
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from backend.audit import log_audit
 from backend.database import engine
+from backend.security import get_current_admin, require_role
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _validate_resource_inputs(
+    resource_name: str,
+    category: str,
+    quantity_available: int,
+    max_stock: int,
+    unit: str,
+    location: str,
+) -> tuple[str, str, str, str]:
+    """Validate resource stock invariants and normalize text fields."""
+    cleaned_name = (resource_name or "").strip()
+    if not cleaned_name:
+        raise HTTPException(status_code=400, detail="Resource name is required.")
+
+    if max_stock < 1:
+        raise HTTPException(status_code=400, detail="Maximum stock must be at least 1.")
+
+    if quantity_available < 0:
+        raise HTTPException(status_code=400, detail="Available quantity cannot be negative.")
+
+    if quantity_available > max_stock:
+        raise HTTPException(
+            status_code=400,
+            detail="Available quantity cannot exceed maximum stock."
+        )
+
+    cleaned_category = (category or "").strip() or "Other"
+    cleaned_unit = (unit or "").strip() or "units"
+    cleaned_location = (location or "").strip()
+    return cleaned_name, cleaned_category, cleaned_unit, cleaned_location
 
 
 # GET ALL RESOURCES
@@ -60,6 +96,14 @@ def create_resource(
     unit: str = "units",
     location: str = ""
 ):
+    cleaned_name, cleaned_category, cleaned_unit, cleaned_location = _validate_resource_inputs(
+        resource_name=resource_name,
+        category=category,
+        quantity_available=quantity_available,
+        max_stock=max_stock,
+        unit=unit,
+        location=location,
+    )
 
     with engine.begin() as conn:
         conn.execute(
@@ -84,17 +128,16 @@ def create_resource(
                 )
             """),
             {
-                "resource_name":      resource_name,
-                "category":           category,
+                "resource_name":      cleaned_name,
+                "category":           cleaned_category,
                 "quantity_available": quantity_available,
                 "max_stock":          max_stock,
-                "unit":               unit,
-                "location":           location
+                "unit":               cleaned_unit,
+                "location":           cleaned_location
             }
         )
 
-    from backend.audit import log_audit
-    log_audit(admin, f"Admin {admin.get('full_name', '')} added {quantity_available} to {resource_name}")
+    log_audit(admin, f"Admin added resource '{cleaned_name}' (qty: {quantity_available}, max: {max_stock})")
 
     return {"message": "Resource added successfully"}
 
@@ -111,6 +154,15 @@ def update_resource(
     location: str = "",
     admin: dict = Depends(get_current_admin)
 ):
+    cleaned_name, cleaned_category, cleaned_unit, cleaned_location = _validate_resource_inputs(
+        resource_name=resource_name,
+        category=category,
+        quantity_available=quantity_available,
+        max_stock=max_stock,
+        unit=unit,
+        location=location,
+    )
+
     with engine.begin() as conn:
 
         result = conn.execute(
@@ -127,12 +179,12 @@ def update_resource(
             """),
             {
                 "resource_id":        resource_id,
-                "resource_name":      resource_name,
-                "category":           category,
+                "resource_name":      cleaned_name,
+                "category":           cleaned_category,
                 "quantity_available": quantity_available,
                 "max_stock":          max_stock,
-                "unit":               unit,
-                "location":           location
+                "unit":               cleaned_unit,
+                "location":           cleaned_location
             }
         )
 
@@ -146,15 +198,44 @@ def update_resource(
 # DELETE RESOURCE
 @router.delete("/{resource_id}")
 def delete_resource(resource_id: int, admin: dict = Depends(get_current_admin)):
+    try:
+        with engine.begin() as conn:
+            lock_clause = " FOR UPDATE" if conn.dialect.name != "sqlite" else ""
+            target = conn.execute(
+                text(f"SELECT resource_id, resource_name FROM resources WHERE resource_id = :resource_id{lock_clause}"),
+                {"resource_id": resource_id}
+            ).fetchone()
 
-    with engine.begin() as conn:
+            if not target:
+                raise HTTPException(status_code=404, detail="Resource not found")
 
-        result = conn.execute(
-            text("DELETE FROM resources WHERE resource_id = :resource_id"),
-            {"resource_id": resource_id}
+            referenced = conn.execute(
+                text("SELECT 1 FROM distributions WHERE resource_id = :resource_id LIMIT 1"),
+                {"resource_id": resource_id}
+            ).fetchone()
+
+            if referenced:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete resource because it is referenced by existing distributions."
+                )
+
+            conn.execute(
+                text("DELETE FROM resources WHERE resource_id = :resource_id"),
+                {"resource_id": resource_id}
+            )
+    except HTTPException:
+        raise
+    except IntegrityError:
+        logger.warning("Cannot delete resource_id=%s due to related distribution records", resource_id)
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete resource because it is referenced by existing distributions."
         )
+    except Exception:
+        logger.exception("Unexpected error deleting resource_id=%s", resource_id)
+        raise HTTPException(status_code=500, detail="Failed to delete resource.")
 
-        if result.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Resource not found")
-
+    log_audit(admin, f"Admin deleted inventory resource ID #{resource_id} ({target.resource_name})")
     return {"message": "Resource deleted successfully"}
+

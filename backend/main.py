@@ -16,6 +16,7 @@ from backend.models.distribution import Distribution
 from backend.models.notification import Notification
 from backend.models.request_status_history import RequestStatusHistory
 from backend.models.audit_log import AuditLog
+from backend.models.delivery_documentation import DeliveryDocumentation
 
 # Import Routers
 from backend.routes.users import router as user_router
